@@ -1,0 +1,51 @@
+# Baseline ~50M-parameter from-scratch Llama-style Polish Causal LM
+# Tailored for ~1.5h on 1x NVIDIA Tesla V100-SXM2 32GB (Cyfronet Ares `plgrid-gpu-v100`)
+# Uses FP16 + GradScaler (V100 has no native BF16) and PyTorch SDPA (no FlashAttention-2).
+
+run_name: "baseline-llama-50m-v100"
+seed: 42
+
+# Tokenizer configuration (trained from scratch on competition `train` split)
+tokenizer:
+  vocab_size: 32768
+  min_frequency: 2
+  sample_chars: 300000000   # 300M chars (~64M tokens) sample for fast BPE training
+  byte_fallback: true       # Guarantees 0% <unk> rate for fair BPB
+
+# Model architecture (HuggingFace LlamaConfig — ~49.8M params with tied embeddings)
+model:
+  architectures: ["LlamaForCausalLM"]
+  vocab_size: 32768
+  hidden_size: 512
+  intermediate_size: 1376   # ~2.67 * hidden_size (SwiGLU), rounded to multiple of 64
+  num_hidden_layers: 12
+  num_attention_heads: 8
+  num_key_value_heads: 8
+  max_position_embeddings: 1024
+  rms_norm_eps: 1.0e-5
+  rope_theta: 10000.0
+  tie_word_embeddings: true
+  attention_dropout: 0.0
+  initializer_range: 0.02
+
+# Training hyperparameters (~0.9B tokens in ~1.5h on 1x V100)
+training:
+  seq_len: 1024
+  micro_batch_size: 16          # Fits comfortably in 32GB V100 with FP16
+  grad_accum_steps: 16          # Global batch = 16 * 16 * 1024 = 262,144 tokens/step
+  max_steps: 3500               # 3500 * 262,144 ≈ 917M tokens (~1.5h on 1x V100)
+  learning_rate: 6.0e-4
+  min_learning_rate: 6.0e-5
+  warmup_steps: 200
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_eps: 1.0e-8
+  max_grad_norm: 1.0
+  precision: "fp16"             # Mandatory on V100 (sm_70); supports "fp16", "bf16", "fp32"
+  compile_model: false          # Set true only if PyTorch Triton/Inductor works cleanly on V100
+  eval_interval: 250
+  eval_max_batches: 64
+  log_interval: 25
+  save_interval: 1000
+  num_workers: 4

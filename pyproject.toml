@@ -1,0 +1,30 @@
+[project]
+name = "cl-competition"
+version = "0.1.0"
+description = "Polish Small Language Model (SLM) from-scratch pre-training competition: SpeakLeash splits, Ares V100 baseline, and Hall of Fame BPB evaluator."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "datasets>=2.20.0",
+    "huggingface-hub>=0.24.0",
+    "numpy>=1.26.0",
+    "pyarrow>=15.0.0",
+    "pyyaml>=6.0",
+    "speakleash>=0.3.0",
+    "tokenizers>=0.19.0",
+    "torch>=2.2.0",
+    "tqdm>=4.66.0",
+    "transformers>=4.44.0",
+    "zstandard>=0.22.0",
+]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.8.0"]
+dev = ["pytest>=8.0.0", "ruff>=0.6.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["data", "baseline", "eval", "hall_of_fame"]

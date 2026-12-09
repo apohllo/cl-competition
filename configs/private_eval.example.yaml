@@ -1,0 +1,40 @@
+# INSTRUCTOR-ONLY PRIVATE CONFIG TEMPLATE
+# Copy this file to `configs/private_eval.yaml` (which is .gitignore'd) and customize!
+# NEVER commit `configs/private_eval.yaml` or share it with students.
+
+# Secret salt used for HMAC-SHA256(secret_salt, doc_hash) split assignment.
+# Generate a strong random salt with: python3 -c "import secrets; print(secrets.token_hex(32))"
+secret_salt: "REPLACE_WITH_64_HEX_CHAR_RANDOM_SECRET"
+
+# Secretly held-out SpeakLeash sources (chosen from the 838 SpeakLeash datasets)
+# NEVER present in train/val. Replace/customize these freely before building splits.
+ood_domains:
+  ood_news:
+    sources:
+      - news_3_automotive_corpus
+    allowed_qualities: ["HIGH"]
+    target_chars: 18000000   # ~3.8M tokens
+
+  ood_prose:
+    sources:
+      - 1000_novels_corpus_CLARIN-PL
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars: 18000000   # ~3.8M tokens
+
+  ood_forum:
+    sources:
+      - forum_nerwica_com_corpus
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars: 18000000   # ~3.8M tokens
+
+  ood_medical:
+    sources:
+      - ulotki_medyczne
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars: 16000000   # ~3.4M tokens
+
+# Optional: directory of fresh post-SpeakLeash Polish .txt / .jsonl files
+# (e.g., 2025-2026 Polish Wikipedia/Wikinews/Sejm transcripts) for zero-overlap `test_fresh`.
+# Leave empty or null to skip.
+fresh_text_dir: null
+fresh_target_chars: 10000000

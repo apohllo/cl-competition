@@ -1,0 +1,116 @@
+# Public dataset mix & target split sizes for the Polish SLM Competition.
+# NOTE: Secret salt and held-out OOD dataset names live in `configs/private_eval.yaml`
+# (which is .gitignore'd and never published to students).
+
+# Estimated Polish characters per token (32k Polish BPE ~4.7 chars/tok)
+chars_per_token_est: 4.7
+
+# Global text quality / length filters applied to all documents
+filters:
+  min_chars: 200
+  max_chars: 200000
+  # Keep documents whose SpeakLeash quality tag is in allowed_qualities (if tag exists)
+  # Set per-domain overrides below where needed.
+  default_allowed_qualities: ["HIGH", "MEDIUM"]
+  # N-gram decontamination against val / test_id / test_ood
+  decontam_ngram_size: 13
+  decontam_min_shared_ngrams: 1
+
+# Target sizes in characters (1B tokens ≈ 4.7B chars)
+# train:   ~3.0B tokens (~14.1B chars)
+# val:     ~15M  tokens (~70M   chars)
+# test_id: ~20M  tokens (~94M   chars)
+# Every source pool is substantially larger than train+val+test_id so that
+# 50%–90% of documents are discarded into an unused decoy pool using HMAC(secret_salt, doc_hash).
+domains:
+  web:
+    description: "Curated high-quality Polish web articles"
+    sources:
+      - web_artykuły_inne_158
+      - web_artykuły_inne_163
+      - web_artykuły_inne_161
+      - web_artykuły_inne_157
+      - web_artykuły_inne_153
+      - web_artykuły_inne_152
+      - web_artykuły_inne_155
+      - web_artykuły_inne_4
+      - web_artykuły_inne_147
+      - web_artykuły_inne_148
+    allowed_qualities: ["HIGH"]
+    target_chars:
+      train: 6345000000    # ~1.35B tokens (45%)
+      val: 20000000        # ~4.3M tokens
+      test_id: 26000000    # ~5.5M tokens
+
+  encyclopedia:
+    description: "Polish Wikipedia & Wikisource"
+    sources:
+      - plwiki
+      - plwikisource
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars:
+      train: 1692000000    # ~360M tokens (12%)
+      val: 10000000        # ~2.1M tokens
+      test_id: 14000000    # ~3.0M tokens
+
+  formal:
+    description: "Polish Parliamentary & legal/administrative texts"
+    sources:
+      - PPC_corpus
+      - CBOSA_corpus
+      - saos
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars:
+      train: 1692000000    # ~360M tokens (12%)
+      val: 10000000        # ~2.1M tokens
+      test_id: 14000000    # ~3.0M tokens
+
+  conversational:
+    description: "Polish discussion forums and movie dialogue subtitles"
+    sources:
+      - forum_elektroda_pl_corpus
+      - forum_muratordom_pl_corpus
+      - forum_wizaz_pl_corpus
+      - open_subtitles_corpus
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars:
+      train: 2115000000    # ~450M tokens (15%)
+      val: 10000000        # ~2.1M tokens
+      test_id: 14000000    # ~3.0M tokens
+
+  academic:
+    description: "Polish scientific articles, books, and open repositories"
+    sources:
+      - biblioteka_nauki_pl_corpus
+      - CEON_corpus
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars:
+      train: 1410000000    # ~300M tokens (10%)
+      val: 8000000         # ~1.7M tokens
+      test_id: 12000000    # ~2.6M tokens
+
+  news:
+    description: "Polish news & journalism portals"
+    sources:
+      - news_4_business_corpus
+      - news_5_lifestyle_corpus
+    allowed_qualities: ["HIGH"]
+    target_chars:
+      train: 564000000     # ~120M tokens (4%)
+      val: 7000000         # ~1.5M tokens
+      test_id: 8000000     # ~1.7M tokens
+
+  prose:
+    description: "Polish literary prose & classic books"
+    sources:
+      - wolne_lektury_corpus
+    allowed_qualities: ["HIGH", "MEDIUM"]
+    target_chars:
+      train: 180000000     # ~38M tokens (1.3%; keeps ~30% as decoy/val/test)
+      val: 5000000         # ~1.1M tokens
+      test_id: 6000000     # ~1.3M tokens
+
+# Output sharding settings
+output:
+  shard_size_mb: 128       # Target uncompressed parquet/jsonl shard size
+  shuffle_seed: 20261208   # Deterministic shuffle seed for public train/val shards

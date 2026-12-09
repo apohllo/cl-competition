@@ -1,0 +1,23 @@
+# Hall of Fame Submission Registry
+# Copy to `hall_of_fame/submissions.yaml` and add student HF repos as they submit.
+# All models must be trained FROM SCRATCH on the competition `train` split.
+
+submissions:
+  - id: baseline_50m
+    team: "Course Baseline"
+    model_name: "Llama-50M-PL (32k BPE)"
+    repo_id: "your-org/cl-competition-baseline-50m"
+    revision: null
+    reported_gpu_hours: 1.5
+    is_baseline: true
+    notes: "12L x 512d Llama-style, SwiGLU, RoPE, 1x V100 FP16 (~0.9B tokens)"
+
+  # Example student submission:
+  # - id: team_kowalski_v1
+  #   team: "Jan Kowalski & Anna Nowak"
+  #   model_name: "PolSmol-45M-Unigram"
+  #   repo_id: "jkowalski/polsmol-45m-v1"
+  #   revision: "main"
+  #   reported_gpu_hours: 1.8
+  #   is_baseline: false
+  #   notes: "Custom 24k Unigram tokenizer + data quality curriculum"

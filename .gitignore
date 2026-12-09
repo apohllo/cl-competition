@@ -1,0 +1,29 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets & instructor-only private eval configs
+configs/private_eval.yaml
+.env
+*.secret
+
+# Data, caches, checkpoints, and Slurm logs
+data/cache/
+data/speakleash_cache/
+data/processed/
+outputs/
+checkpoints/
+runs/
+logs/
+*.jsonl.zst
+*.parquet
+*.bin
+*.safetensors
+*.pt
+slurm-*.out
+slurm-*.err

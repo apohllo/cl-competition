@@ -1,0 +1,64 @@
+#!/bin/bash
+#SBATCH --job-name=cl-baseline-50m
+#SBATCH --account=REPLACE_WITH_PLGRID_GPU_GRANT-gpu
+#SBATCH --partition=plgrid-gpu-v100
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=40G
+#SBATCH --time=02:00:00
+#SBATCH --output=logs/baseline_%j.out
+#SBATCH --error=logs/baseline_%j.err
+
+set -euo pipefail
+
+PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
+DATA_DIR="${DATA_DIR:-$SCRATCH/cl-competition/processed/public}"
+WORK_DIR="${WORK_DIR:-$SCRATCH/cl-competition/runs/baseline-50m}"
+TOKENIZER_DIR="$WORK_DIR/tokenizer"
+TOKENIZED_DIR="$WORK_DIR/tokenized"
+MODEL_DIR="$WORK_DIR/model"
+
+mkdir -p "$PROJECT_DIR/logs" "$WORK_DIR"
+cd "$PROJECT_DIR"
+
+module purge || true
+module load python/3.11 cuda/12.1 || true
+source .venv/bin/activate
+
+nvidia-smi
+
+# 1. Train custom Polish BPE tokenizer (skipped if already present)
+if [[ ! -f "$TOKENIZER_DIR/tokenizer.json" ]]; then
+  echo "[$(date)] Training Polish BPE tokenizer..."
+  python -m baseline.train_tokenizer \
+    --config configs/baseline_50m.yaml \
+    --train-dir "$DATA_DIR/train" \
+    --output-dir "$TOKENIZER_DIR"
+fi
+
+# 2. Pre-tokenize train/val into packed .bin memmaps (skipped if already present)
+if [[ ! -f "$TOKENIZED_DIR/train.bin" ]]; then
+  echo "[$(date)] Pre-tokenizing train/val..."
+  python -m baseline.prepare_tokens \
+    --data-dir "$DATA_DIR" \
+    --tokenizer-dir "$TOKENIZER_DIR" \
+    --output-dir "$TOKENIZED_DIR"
+fi
+
+# 3. Train ~50M Llama-style baseline from scratch (~1.5h on 1x V100)
+echo "[$(date)] Starting from-scratch baseline training..."
+HUB_ARGS=()
+if [[ -n "${BASELINE_HF_REPO:-}" ]]; then
+  HUB_ARGS+=(--push-to-hub "$BASELINE_HF_REPO")
+fi
+
+python -m baseline.train \
+  --config configs/baseline_50m.yaml \
+  --tokenized-dir "$TOKENIZED_DIR" \
+  --tokenizer-dir "$TOKENIZER_DIR" \
+  --output-dir "$MODEL_DIR" \
+  "${HUB_ARGS[@]}"
+
+echo "[$(date)] Baseline training complete."
