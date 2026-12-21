@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=cl-baseline-50m
-#SBATCH --account=REPLACE_WITH_PLGRID_GPU_GRANT-gpu
+#SBATCH --account=plgcompling-gpu
 #SBATCH --partition=plgrid-gpu-v100
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
