@@ -56,7 +56,7 @@ export VENV_DIR="$SCRATCH/cl-competition/.venv"
 
 uv venv "$VENV_DIR" --python 3.11
 source "$VENV_DIR/bin/activate"
-uv pip install torch --index-url https://download.pytorch.org/whl/cu121
+uv pip install "torch>=2.6,<2.8" --index-url https://download.pytorch.org/whl/cu124
 uv pip install -e ".[plot]"
 
 # Verify V100 GPU visibility
