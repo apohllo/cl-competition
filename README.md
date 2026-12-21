@@ -67,13 +67,20 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available(), tor
 
 ---
 
-## Downloading the Competition Dataset on Ares
+## Competition Dataset on Ares
+
+The public `train` and `val` splits are pre-mirrored read-only for the `plggcompling` group at:
+
+```text
+/net/pr2/projects/plgrid/plggcompling/cl-competition/public
+```
+
+**Do not re-download the dataset on Ares** — `train_baseline.sbatch` already uses this shared path by default.
+If you are working on your own local machine outside Ares, you can download it from HuggingFace Hub:
 
 ```bash
-export HF_HOME="$SCRATCH/cl-competition/.hf-cache"
-source "$SCRATCH/cl-competition/.venv/bin/activate"
 huggingface-cli download apohllo/pl-slm-competition-2026 \
-  --repo-type dataset --local-dir "$SCRATCH/cl-competition/processed/public"
+  --repo-type dataset --local-dir data/processed/public
 ```
 
 ---
@@ -81,7 +88,6 @@ huggingface-cli download apohllo/pl-slm-competition-2026 \
 ## Running the Baseline Model (~1.5h on 1× Ares V100)
 
 ```bash
-export DATA_DIR="$SCRATCH/cl-competition/processed/public"
 export BASELINE_HF_REPO="apohllo/cl-competition-baseline-50m"  # optional; requires HF_TOKEN
 sbatch baseline/slurm/train_baseline.sbatch
 ```

@@ -17,7 +17,7 @@ PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
 VENV_DIR="${VENV_DIR:-$SCRATCH/cl-competition/.venv}"
 MODE="${MODE:-val}"   # 'val' for live public leaderboard; 'test' for final private test_id+test_ood
 if [[ "$MODE" == "val" ]]; then
-  EVAL_DIR="${EVAL_DIR:-$SCRATCH/cl-competition/processed/public}"
+  EVAL_DIR="${EVAL_DIR:-/net/pr2/projects/plgrid/plggcompling/cl-competition/public}"
   MD_OUT="${MD_OUT:-$PROJECT_DIR/hall_of_fame/LEADERBOARD.md}"
 else
   EVAL_DIR="${EVAL_DIR:-$SCRATCH/cl-competition/processed/private}"

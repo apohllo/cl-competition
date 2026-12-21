@@ -15,7 +15,7 @@ set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
 VENV_DIR="${VENV_DIR:-$SCRATCH/cl-competition/.venv}"
-DATA_DIR="${DATA_DIR:-$SCRATCH/cl-competition/processed/public}"
+DATA_DIR="${DATA_DIR:-/net/pr2/projects/plgrid/plggcompling/cl-competition/public}"
 WORK_DIR="${WORK_DIR:-$SCRATCH/cl-competition/runs/baseline-50m}"
 TOKENIZER_DIR="$WORK_DIR/tokenizer"
 TOKENIZED_DIR="$WORK_DIR/tokenized"
