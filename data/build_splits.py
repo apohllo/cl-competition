@@ -1,24 +1,25 @@
-"""Build anti-leakage train/val/test_id/test_ood splits from SpeakLeash (or local synthetic JSONL).
+"""Build anti-leakage train/val/test_id/test_ood splits from SpeakLeash (or local JSONL).
 
-Security & anti-leakage guarantees:
-1. Secret-salt HMAC-SHA256(secret_salt, doc_hash) assigns each document to
-   {val, test_id, train, discard}, where 50%-90% of source pools are discarded
-   into an unused decoy pool. Even subtracting `train U val` from the original
-   SpeakLeash datasets leaves >95% decoy documents.
-2. Exact normalized SHA-256 deduplication across all splits.
-3. 13-gram decontamination removes any `train` document overlapping with
-   `val`, `test_id`, or `test_ood`.
-4. Public `train`/`val` shards scrub source dataset names (keeping only coarse
-   `domain` tags) and are deterministically shuffled.
-5. `test_id` and `test_ood` are written to a separate `private/` directory.
+Concurrent architecture:
+1. Parallel downloads (`--download-workers`, ThreadPoolExecutor) via Speakleash `check_file()`.
+2. Parallel per-source streaming, quality_ai + linguistic filtering, SHA-256 hashing,
+   HMAC-SHA256 decoy-pool bucketing, and eval excerpt slicing (`--workers`, ProcessPoolExecutor).
+   Workers discard 50%-90% decoy documents immediately; the main process merges in deterministic
+   source order to enforce exact cross-source dedup and per-domain char targets.
+3. Parallel 13-gram decontamination (`fork` ProcessPoolExecutor sharing read-only `eval_ngrams`
+   via copy-on-write) removing any `train` doc overlapping `val`, `test_id`, or `test_ood`.
+4. Public `train`/`val` shards scrub source names (keeping only coarse `domain` tags) and are
+   deterministically shuffled; `test_id`/`test_ood` are written to `private/`.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing as mp
 import os
 import random
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Iterator
 
@@ -35,59 +36,164 @@ from data.text_utils import (
     slice_eval_excerpt,
 )
 
-
-def iter_speakleash_source(sl, source_name: str) -> Iterator[tuple[str, dict | None]]:
-    """Stream (text, meta) documents from a SpeakLeash dataset."""
-    ds = sl.get(source_name)
-    if ds is None:
-        raise ValueError(f"SpeakLeash dataset not found: {source_name}")
-    for text, meta in ds.ext_data:
-        yield text, meta
+# Module-level globals populated before fork() for zero-copy decontamination workers
+_SHARED_EVAL_NGRAMS: set[bytes] = set()
+_SHARED_NGRAM_N: int = 13
+_SHARED_NGRAM_MIN: int = 1
 
 
-def iter_local_jsonl(path: Path) -> Iterator[tuple[str, dict | None]]:
-    """Stream (text, meta) from a local .jsonl or .txt file (used for fresh text or smoke tests)."""
-    if path.suffix == ".txt":
-        yield path.read_text(encoding="utf-8"), None
-        return
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            obj = json.loads(line)
-            yield obj["text"], obj.get("meta")
+def iter_file_records(file_path: Path) -> Iterator[tuple[str, dict | None]]:
+    """Stream (text, meta) from a SpeakLeash `.jsonl.zst` archive or local `.jsonl`/`.txt`."""
+    name = file_path.name
+    if name.endswith(".jsonl.zst") or name.endswith(".zst"):
+        from lm_dataformat import Reader
 
-
-def iter_source(
-    source_name: str,
-    sl=None,
-    local_sources_dir: Path | None = None,
-) -> Iterator[tuple[str, dict | None]]:
-    if local_sources_dir is not None:
-        p = local_sources_dir / f"{source_name}.jsonl"
-        if not p.exists():
-            raise FileNotFoundError(f"Local source file not found: {p}")
-        yield from iter_local_jsonl(p)
+        for text, meta in Reader(str(file_path)).stream_data(get_meta=True):
+            yield text, meta
+    elif file_path.suffix == ".txt":
+        yield file_path.read_text(encoding="utf-8"), None
     else:
-        yield from iter_speakleash_source(sl, source_name)
+        with file_path.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                yield obj["text"], obj.get("meta")
 
 
-def estimate_source_chars(
-    source_names: list[str],
-    sl=None,
-    local_sources_dir: Path | None = None,
-) -> int:
-    total = 0
-    for name in source_names:
-        if local_sources_dir is not None:
-            p = local_sources_dir / f"{name}.jsonl"
-            total += p.stat().st_size if p.exists() else 0
+def _process_ood_source_worker(task: dict) -> dict:
+    """Worker: stream one OOD source file, filter, dedup locally, slice ~15-page excerpts."""
+    file_path = Path(task["file_path"])
+    ood_domain = task["domain"]
+    target = task["target"]
+    secret_salt = task["secret_salt"]
+    fcfg = task["filters"]
+
+    local_seen: set[str] = set()
+    kept: list[tuple[str, str]] = []  # (doc_hash, excerpt)
+    collected = 0
+
+    for text, meta in iter_file_records(file_path):
+        if not passes_filters(
+            text,
+            meta,
+            fcfg["min_chars"],
+            fcfg["max_chars"],
+            task["allowed_qualities"],
+            max_avg_sentence_length=fcfg["max_avg_sl"],
+            max_oov_ratio=fcfg["max_oov_ratio"],
+            max_sym_ratio=fcfg["max_sym_ratio"],
+        ):
+            continue
+        h = doc_sha256(text)
+        if h in local_seen:
+            continue
+        local_seen.add(h)
+        excerpt = slice_eval_excerpt(text, fcfg["eval_max_doc_chars"], secret_salt, h)
+        kept.append((h, excerpt))
+        collected += len(excerpt)
+        if collected >= target:
+            break
+
+    if task.get("delete_after_read") and file_path.name.endswith(".zst") and file_path.exists():
+        file_path.unlink(missing_ok=True)
+
+    return {"domain": ood_domain, "source": task["source"], "kept": kept}
+
+
+def _process_id_source_worker(task: dict) -> dict:
+    """Worker: stream one ID source file, filter, HMAC-bucket, drop decoy pool immediately."""
+    file_path = Path(task["file_path"])
+    domain = task["domain"]
+    secret_salt = task["secret_salt"]
+    fcfg = task["filters"]
+    p_val = task["p_val"]
+    p_test = task["p_test"]
+    p_train = task["p_train"]
+    targets = task["targets"]  # {"val": ..., "test_id": ..., "train": ...}
+
+    local_seen: set[str] = set()
+    buckets: dict[str, list[tuple[str, str]]] = {"val": [], "test_id": [], "train": []}
+    got = {"val": 0, "test_id": 0, "train": 0}
+    discarded = 0
+
+    for text, meta in iter_file_records(file_path):
+        if not passes_filters(
+            text,
+            meta,
+            fcfg["min_chars"],
+            fcfg["max_chars"],
+            task["allowed_qualities"],
+            max_avg_sentence_length=fcfg["max_avg_sl"],
+            max_oov_ratio=fcfg["max_oov_ratio"],
+            max_sym_ratio=fcfg["max_sym_ratio"],
+        ):
+            continue
+        h = doc_sha256(text)
+        if h in local_seen:
+            continue
+        local_seen.add(h)
+
+        u = hmac_unit_score(secret_salt, h)
+        if u < p_val:
+            bucket = "val"
+        elif u < p_val + p_test:
+            bucket = "test_id"
+        elif u < p_val + p_test + p_train:
+            bucket = "train"
         else:
-            ds = sl.get(name)
-            if ds is not None:
-                total += int(getattr(ds, "characters", 0) or 0)
-    return max(total, 1)
+            discarded += 1
+            continue
+
+        # Per-source cap matches domain target so a single worker never buffers excess
+        if got[bucket] >= targets[bucket]:
+            discarded += 1
+            continue
+
+        out_text = (
+            slice_eval_excerpt(text, fcfg["eval_max_doc_chars"], secret_salt, h)
+            if bucket in ("val", "test_id")
+            else text
+        )
+        buckets[bucket].append((h, out_text))
+        got[bucket] += len(out_text)
+
+        if all(got[k] >= targets[k] for k in targets):
+            break
+
+    if task.get("delete_after_read") and file_path.name.endswith(".zst") and file_path.exists():
+        file_path.unlink(missing_ok=True)
+
+    return {
+        "domain": domain,
+        "source": task["source"],
+        "buckets": buckets,
+        "discarded": discarded,
+    }
+
+
+def _extract_eval_ngrams_chunk(args: tuple[list[str], int]) -> set[bytes]:
+    texts, ngram_n = args
+    grams: set[bytes] = set()
+    for t in texts:
+        grams.update(extract_word_ngrams(t, n=ngram_n, stride=2))
+    return grams
+
+
+def _decontam_train_chunk(texts: list[str]) -> list[bool]:
+    """Fork worker: return keep-mask for a chunk of train docs using shared `_SHARED_EVAL_NGRAMS`."""
+    eval_ngrams = _SHARED_EVAL_NGRAMS
+    n = _SHARED_NGRAM_N
+    min_shared = _SHARED_NGRAM_MIN
+    keep: list[bool] = []
+    for text in texts:
+        doc_grams = extract_word_ngrams(text, n=n, stride=2)
+        if doc_grams and len(doc_grams.intersection(eval_ngrams)) >= min_shared:
+            keep.append(False)
+        else:
+            keep.append(True)
+    return keep
 
 
 def write_parquet_shards(
@@ -145,12 +251,52 @@ def write_parquet_shards(
     }
 
 
-def cleanup_speakleash_archive(cache_dir: Path, source_name: str) -> None:
-    """Delete downloaded .jsonl.zst archive after streaming (keeps tiny .manifest cached)."""
-    for suffix in (".jsonl.zst", ".zst"):
-        p = cache_dir / f"{source_name}{suffix}"
-        if p.exists():
-            p.unlink()
+def _resolve_source_files(
+    source_names: list[str],
+    sl,
+    local_sources_dir: Path | None,
+    download_workers: int,
+) -> tuple[dict[str, Path], dict[str, int]]:
+    """Download all needed SpeakLeash archives concurrently (or resolve local JSONLs)."""
+    unique_sources = list(dict.fromkeys(source_names))
+    paths: dict[str, Path] = {}
+    char_estimates: dict[str, int] = {}
+
+    if local_sources_dir is not None:
+        for src in unique_sources:
+            p = local_sources_dir / f"{src}.jsonl"
+            if not p.exists():
+                raise FileNotFoundError(f"Local source file not found: {p}")
+            paths[src] = p
+            char_estimates[src] = max(1, p.stat().st_size)
+        return paths, char_estimates
+
+    datasets = {}
+    for src in unique_sources:
+        ds = sl.get(src)
+        if ds is None:
+            raise ValueError(f"SpeakLeash dataset not found: {src}")
+        datasets[src] = ds
+        char_estimates[src] = max(1, int(getattr(ds, "characters", 0) or 0))
+
+    print(
+        f"[data] Downloading/verifying {len(unique_sources)} SpeakLeash archives "
+        f"with {download_workers} concurrent workers..."
+    )
+
+    def _fetch(src_name: str) -> tuple[str, Path]:
+        ok, fpath = datasets[src_name].check_file()
+        if not ok or not fpath:
+            raise RuntimeError(f"Failed to download SpeakLeash dataset: {src_name}")
+        return src_name, Path(fpath)
+
+    with ThreadPoolExecutor(max_workers=download_workers) as pool:
+        futs = [pool.submit(_fetch, src) for src in unique_sources]
+        for fut in tqdm(as_completed(futs), total=len(futs), desc="Downloading SpeakLeash"):
+            src_name, fpath = fut.result()
+            paths[src_name] = fpath
+
+    return paths, char_estimates
 
 
 def build_splits(
@@ -162,8 +308,15 @@ def build_splits(
     scale: float = 1.0,
     delete_source_after_read: bool = False,
     max_sources_per_domain: int | None = None,
+    workers: int | None = None,
+    download_workers: int = 4,
 ) -> dict:
-    """Execute the full anti-leakage split construction pipeline."""
+    """Execute the concurrent anti-leakage split construction pipeline."""
+    global _SHARED_EVAL_NGRAMS, _SHARED_NGRAM_N, _SHARED_NGRAM_MIN
+
+    if workers is None:
+        workers = min(16, max(1, os.cpu_count() or 4))
+
     mix_cfg = yaml.safe_load(dataset_mix_path.read_text(encoding="utf-8"))
     priv_cfg = yaml.safe_load(private_eval_path.read_text(encoding="utf-8"))
 
@@ -174,15 +327,28 @@ def build_splits(
         )
 
     filters = mix_cfg["filters"]
-    min_chars = int(filters["min_chars"])
-    max_chars = int(filters["max_chars"])
-    eval_max_doc_chars = int(filters.get("eval_max_doc_chars", 35000))
-    max_avg_sl = filters.get("max_avg_sentence_length", 120.0)
-    max_oov_ratio = filters.get("max_oov_ratio", 0.15)
-    max_sym_ratio = filters.get("max_sym_ratio", 0.05)
+    fcfg = {
+        "min_chars": int(filters["min_chars"]),
+        "max_chars": int(filters["max_chars"]),
+        "eval_max_doc_chars": int(filters.get("eval_max_doc_chars", 35000)),
+        "max_avg_sl": filters.get("max_avg_sentence_length", 120.0),
+        "max_oov_ratio": filters.get("max_oov_ratio", 0.15),
+        "max_sym_ratio": filters.get("max_sym_ratio", 0.05),
+    }
     default_q = filters.get("default_allowed_qualities")
     ngram_n = int(filters.get("decontam_ngram_size", 13))
     ngram_min_shared = int(filters.get("decontam_min_shared_ngrams", 1))
+
+    # Collect full list of sources to download
+    all_source_names: list[str] = []
+    ood_domains = priv_cfg.get("ood_domains") or {}
+    for dcfg in ood_domains.values():
+        all_source_names.extend(dcfg["sources"])
+    for dcfg in mix_cfg["domains"].values():
+        srcs = dcfg["sources"]
+        if max_sources_per_domain is not None:
+            srcs = srcs[:max_sources_per_domain]
+        all_source_names.extend(srcs)
 
     sl = None
     if local_sources_dir is None:
@@ -191,6 +357,16 @@ def build_splits(
         cache_dir.mkdir(parents=True, exist_ok=True)
         print(f"[data] Initializing SpeakLeash with persistent cache: {cache_dir}")
         sl = Speakleash(str(cache_dir))
+
+    # ------------------------------------------------------------------
+    # 0. Parallel download / verification of all SpeakLeash archives
+    # ------------------------------------------------------------------
+    source_paths, source_char_est = _resolve_source_files(
+        source_names=all_source_names,
+        sl=sl,
+        local_sources_dir=local_sources_dir,
+        download_workers=download_workers,
+    )
 
     seen_hashes: set[str] = set()
     splits: dict[str, list[dict]] = {
@@ -201,38 +377,49 @@ def build_splits(
     }
 
     # ------------------------------------------------------------------
-    # 1. Build OOD test split FIRST so OOD doc hashes are reserved
+    # 1. Parallel OOD source processing (merged in deterministic order)
     # ------------------------------------------------------------------
-    for ood_domain, dcfg in (priv_cfg.get("ood_domains") or {}).items():
+    ood_tasks: list[dict] = []
+    for ood_domain, dcfg in ood_domains.items():
         target = int(dcfg["target_chars"] * scale)
         allowed_q = dcfg.get("allowed_qualities", default_q)
-        collected = 0
         for src in dcfg["sources"]:
-            if collected >= target:
-                break
-            for text, meta in tqdm(
-                iter_source(src, sl=sl, local_sources_dir=local_sources_dir),
-                desc=f"OOD:{ood_domain}/{src}",
-                leave=False,
-            ):
-                if not passes_filters(
-                    text, meta, min_chars, max_chars, allowed_q,
-                    max_avg_sentence_length=max_avg_sl,
-                    max_oov_ratio=max_oov_ratio,
-                    max_sym_ratio=max_sym_ratio,
-                ):
-                    continue
-                h = doc_sha256(text)
-                if h in seen_hashes:
-                    continue
-                seen_hashes.add(h)
-                excerpt = slice_eval_excerpt(text, eval_max_doc_chars, secret_salt, h)
-                splits["test_ood"].append({"text": excerpt, "domain": ood_domain})
-                collected += len(excerpt)
+            ood_tasks.append(
+                {
+                    "domain": ood_domain,
+                    "source": src,
+                    "file_path": str(source_paths[src]),
+                    "target": target,
+                    "allowed_qualities": allowed_q,
+                    "secret_salt": secret_salt,
+                    "filters": fcfg,
+                    "delete_after_read": delete_source_after_read,
+                }
+            )
+
+    if ood_tasks:
+        print(f"[data] Processing {len(ood_tasks)} OOD sources with {min(workers, len(ood_tasks))} workers...")
+        ood_results_map: dict[tuple[str, str], dict] = {}
+        with ProcessPoolExecutor(max_workers=min(workers, len(ood_tasks))) as pool:
+            futs = [pool.submit(_process_ood_source_worker, t) for t in ood_tasks]
+            for fut in tqdm(as_completed(futs), total=len(futs), desc="OOD sources"):
+                res = fut.result()
+                ood_results_map[(res["domain"], res["source"])] = res
+
+        for ood_domain, dcfg in ood_domains.items():
+            target = int(dcfg["target_chars"] * scale)
+            collected = 0
+            for src in dcfg["sources"]:
                 if collected >= target:
                     break
-            if delete_source_after_read and local_sources_dir is None:
-                cleanup_speakleash_archive(cache_dir, src)
+                for h, excerpt in ood_results_map[(ood_domain, src)]["kept"]:
+                    if h in seen_hashes:
+                        continue
+                    seen_hashes.add(h)
+                    splits["test_ood"].append({"text": excerpt, "domain": ood_domain})
+                    collected += len(excerpt)
+                    if collected >= target:
+                        break
 
     # Optional fresh non-SpeakLeash Polish text directory
     fresh_dir = priv_cfg.get("fresh_text_dir")
@@ -244,22 +431,25 @@ def build_splits(
             for fp in sorted(fresh_path.rglob("*")):
                 if fp.suffix not in {".txt", ".jsonl"} or collected >= fresh_target:
                     continue
-                for text, meta in iter_local_jsonl(fp):
-                    if not passes_filters(text, meta, min_chars, max_chars, None):
+                for text, meta in iter_file_records(fp):
+                    if not passes_filters(text, meta, fcfg["min_chars"], fcfg["max_chars"], None):
                         continue
                     h = doc_sha256(text)
                     if h in seen_hashes:
                         continue
                     seen_hashes.add(h)
-                    splits["test_ood"].append({"text": text, "domain": "ood_fresh"})
-                    collected += len(text)
+                    excerpt = slice_eval_excerpt(text, fcfg["eval_max_doc_chars"], secret_salt, h)
+                    splits["test_ood"].append({"text": excerpt, "domain": "ood_fresh"})
+                    collected += len(excerpt)
                     if collected >= fresh_target:
                         break
 
     # ------------------------------------------------------------------
-    # 2. Build train / val / test_id with HMAC salted decoy-pool subsampling
+    # 2. Parallel ID source processing (HMAC salted decoy-pool subsampling)
     # ------------------------------------------------------------------
-    discarded_docs = 0
+    id_tasks: list[dict] = []
+    domain_plan: list[tuple[str, list[str], dict[str, int]]] = []
+
     for domain, dcfg in mix_cfg["domains"].items():
         sources = dcfg["sources"]
         if max_sources_per_domain is not None:
@@ -268,87 +458,117 @@ def build_splits(
         t_train = int(dcfg["target_chars"]["train"] * scale)
         t_val = int(dcfg["target_chars"]["val"] * scale)
         t_test = int(dcfg["target_chars"]["test_id"] * scale)
+        targets = {"val": t_val, "test_id": t_test, "train": t_train}
+        domain_plan.append((domain, sources, targets))
 
-        pool_est = estimate_source_chars(sources, sl=sl, local_sources_dir=local_sources_dir)
-        # Inflate probabilities modestly to account for filtering/dedup while keeping intervals disjoint
+        pool_est = max(1, sum(source_char_est[s] for s in sources))
         eval_margin = 2.0
         train_margin = 1.5
         p_val = min(0.15, (t_val * eval_margin) / pool_est)
         p_test = min(0.15, (t_test * eval_margin) / pool_est)
         p_train = min(1.0 - p_val - p_test, (t_train * train_margin) / pool_est)
 
-        got = {"val": 0, "test_id": 0, "train": 0}
-        targets = {"val": t_val, "test_id": t_test, "train": t_train}
-
         for src in sources:
-            if all(got[k] >= targets[k] for k in targets):
-                break
-            for text, meta in tqdm(
-                iter_source(src, sl=sl, local_sources_dir=local_sources_dir),
-                desc=f"{domain}/{src}",
-                leave=False,
-            ):
-                if not passes_filters(
-                    text, meta, min_chars, max_chars, allowed_q,
-                    max_avg_sentence_length=max_avg_sl,
-                    max_oov_ratio=max_oov_ratio,
-                    max_sym_ratio=max_sym_ratio,
-                ):
-                    continue
-                h = doc_sha256(text)
-                if h in seen_hashes:
-                    continue
-                seen_hashes.add(h)
+            id_tasks.append(
+                {
+                    "domain": domain,
+                    "source": src,
+                    "file_path": str(source_paths[src]),
+                    "allowed_qualities": allowed_q,
+                    "secret_salt": secret_salt,
+                    "filters": fcfg,
+                    "p_val": p_val,
+                    "p_test": p_test,
+                    "p_train": p_train,
+                    "targets": targets,
+                    "delete_after_read": delete_source_after_read,
+                }
+            )
 
-                u = hmac_unit_score(secret_salt, h)
-                if u < p_val:
-                    bucket = "val"
-                elif u < p_val + p_test:
-                    bucket = "test_id"
-                elif u < p_val + p_test + p_train:
-                    bucket = "train"
-                else:
-                    discarded_docs += 1
-                    continue
+    print(f"[data] Processing {len(id_tasks)} ID sources with {min(workers, len(id_tasks))} workers...")
+    id_results_map: dict[tuple[str, str], dict] = {}
+    with ProcessPoolExecutor(max_workers=min(workers, len(id_tasks))) as pool:
+        futs = [pool.submit(_process_id_source_worker, t) for t in id_tasks]
+        for fut in tqdm(as_completed(futs), total=len(futs), desc="ID sources"):
+            res = fut.result()
+            id_results_map[(res["domain"], res["source"])] = res
 
-                if got[bucket] >= targets[bucket]:
-                    discarded_docs += 1
-                    continue
+    # Merge in deterministic domain/source order with cross-source dedup and char budgets
+    discarded_docs = 0
+    for domain, sources, targets in domain_plan:
+        got = {"val": 0, "test_id": 0, "train": 0}
+        for src in sources:
+            res = id_results_map.pop((domain, src))
+            discarded_docs += res["discarded"]
+            for bucket in ("val", "test_id", "train"):
+                for h, out_text in res["buckets"][bucket]:
+                    if h in seen_hashes:
+                        continue
+                    if got[bucket] >= targets[bucket]:
+                        discarded_docs += 1
+                        continue
+                    seen_hashes.add(h)
+                    splits[bucket].append({"text": out_text, "domain": domain})
+                    got[bucket] += len(out_text)
 
-                # For val/test_id, slice a ~15-page paragraph-aligned excerpt from long docs;
-                # for train, keep the full document. Scrub source dataset name.
-                out_text = (
-                    slice_eval_excerpt(text, eval_max_doc_chars, secret_salt, h)
-                    if bucket in ("val", "test_id")
-                    else text
-                )
-                splits[bucket].append({"text": out_text, "domain": domain})
-                got[bucket] += len(out_text)
-
-                if all(got[k] >= targets[k] for k in targets):
-                    break
-            if delete_source_after_read and local_sources_dir is None:
-                cleanup_speakleash_archive(cache_dir, src)
+    # Free dedup hash set before decontamination
+    seen_hashes.clear()
 
     # ------------------------------------------------------------------
-    # 3. N-gram decontamination: remove any train doc overlapping val/test
+    # 3. Parallel 13-gram decontamination (fork copy-on-write on Linux)
     # ------------------------------------------------------------------
+    eval_texts = [
+        rec["text"]
+        for sname in ("val", "test_id", "test_ood")
+        for rec in splits[sname]
+    ]
+    print(f"[data] Indexing {ngram_n}-grams for {len(eval_texts):,} eval docs with {workers} workers...")
     eval_ngrams: set[bytes] = set()
-    for split_name in ("val", "test_id", "test_ood"):
-        for rec in splits[split_name]:
-            eval_ngrams.update(extract_word_ngrams(rec["text"], n=ngram_n, stride=2))
+    if eval_texts:
+        chunk_sz = max(1, (len(eval_texts) + workers * 4 - 1) // (workers * 4))
+        eval_chunks = [
+            (eval_texts[i : i + chunk_sz], ngram_n)
+            for i in range(0, len(eval_texts), chunk_sz)
+        ]
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for g in tqdm(
+                pool.map(_extract_eval_ngrams_chunk, eval_chunks),
+                total=len(eval_chunks),
+                desc="Eval n-grams",
+            ):
+                eval_ngrams.update(g)
 
-    clean_train: list[dict] = []
+    print(
+        f"[data] Decontaminating {len(splits['train']):,} train docs against "
+        f"{len(eval_ngrams):,} eval {ngram_n}-grams with {workers} workers..."
+    )
+    _SHARED_EVAL_NGRAMS = eval_ngrams
+    _SHARED_NGRAM_N = ngram_n
+    _SHARED_NGRAM_MIN = ngram_min_shared
+
+    train_records = splits["train"]
     decontam_removed = 0
-    for rec in tqdm(splits["train"], desc="Decontaminating train", leave=False):
-        doc_grams = extract_word_ngrams(rec["text"], n=ngram_n, stride=2)
-        if doc_grams:
-            overlap = len(doc_grams.intersection(eval_ngrams))
-            if overlap >= ngram_min_shared:
-                decontam_removed += 1
-                continue
-        clean_train.append(rec)
-    splits["train"] = clean_train
+    if train_records and eval_ngrams:
+        t_chunk_sz = max(500, (len(train_records) + workers * 8 - 1) // (workers * 8))
+        train_text_chunks = [
+            [r["text"] for r in train_records[i : i + t_chunk_sz]]
+            for i in range(0, len(train_records), t_chunk_sz)
+        ]
+        ctx = mp.get_context("fork")
+        keep_masks: list[bool] = []
+        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
+            for mask in tqdm(
+                pool.map(_decontam_train_chunk, train_text_chunks),
+                total=len(train_text_chunks),
+                desc="Decontaminating train",
+            ):
+                keep_masks.extend(mask)
+
+        clean_train = [r for r, keep in zip(train_records, keep_masks) if keep]
+        decontam_removed = len(train_records) - len(clean_train)
+        splits["train"] = clean_train
+
+    _SHARED_EVAL_NGRAMS = set()
 
     # ------------------------------------------------------------------
     # 4. Write public (train, val) and private (test_id, test_ood) shards
@@ -362,6 +582,8 @@ def build_splits(
 
     stats = {
         "scale": scale,
+        "workers": workers,
+        "download_workers": download_workers,
         "discarded_decoy_docs": discarded_docs,
         "decontam_removed_train_docs": decontam_removed,
         "splits": {
@@ -415,6 +637,18 @@ def main() -> None:
         default=None,
         help="Limit number of SpeakLeash sources per domain (useful for fast local dry runs).",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=min(16, max(1, os.cpu_count() or 4)),
+        help="Number of CPU worker processes for streaming/hashing/decontamination.",
+    )
+    parser.add_argument(
+        "--download-workers",
+        type=int,
+        default=4,
+        help="Number of concurrent SpeakLeash download threads.",
+    )
     args = parser.parse_args()
 
     stats = build_splits(
@@ -426,6 +660,8 @@ def main() -> None:
         scale=args.scale,
         delete_source_after_read=args.delete_source_after_read,
         max_sources_per_domain=args.max_sources_per_domain,
+        workers=args.workers,
+        download_workers=args.download_workers,
     )
     print(json.dumps(stats, indent=2, ensure_ascii=False))
 
