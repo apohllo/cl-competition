@@ -14,16 +14,15 @@ set -euo pipefail
 
 # Configure via environment or edit below:
 PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
+VENV_DIR="${VENV_DIR:-$SCRATCH/cl-competition/.venv}"
 CACHE_DIR="${CACHE_DIR:-$SCRATCH/cl-competition/speakleash_cache}"
 OUT_DIR="${OUT_DIR:-$SCRATCH/cl-competition/processed}"
+export HF_HOME="${HF_HOME:-$SCRATCH/cl-competition/.hf-cache}"
 
-mkdir -p "$PROJECT_DIR/logs" "$CACHE_DIR" "$OUT_DIR"
+mkdir -p "$PROJECT_DIR/logs" "$CACHE_DIR" "$OUT_DIR" "$HF_HOME"
 cd "$PROJECT_DIR"
 
-# Activate uv / Python environment (adjust module load for your Ares setup)
-module purge || true
-module load python/3.11 || true
-source .venv/bin/activate
+source "$VENV_DIR/bin/activate"
 
 echo "[$(date)] Building SpeakLeash competition splits..."
 python -m data.build_splits \

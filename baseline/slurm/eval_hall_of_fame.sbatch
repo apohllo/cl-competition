@@ -14,6 +14,7 @@
 set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
+VENV_DIR="${VENV_DIR:-$SCRATCH/cl-competition/.venv}"
 MODE="${MODE:-val}"   # 'val' for live public leaderboard; 'test' for final private test_id+test_ood
 if [[ "$MODE" == "val" ]]; then
   EVAL_DIR="${EVAL_DIR:-$SCRATCH/cl-competition/processed/public}"
@@ -24,13 +25,12 @@ else
 fi
 RESULTS_DIR="${RESULTS_DIR:-$PROJECT_DIR/hall_of_fame/results}"
 REGISTRY="${REGISTRY:-$PROJECT_DIR/hall_of_fame/submissions.yaml}"
+export HF_HOME="${HF_HOME:-$SCRATCH/cl-competition/.hf-cache}"
 
-mkdir -p "$PROJECT_DIR/logs" "$RESULTS_DIR"
+mkdir -p "$PROJECT_DIR/logs" "$RESULTS_DIR" "$HF_HOME"
 cd "$PROJECT_DIR"
 
-module purge || true
-module load python/3.11 cuda/12.1 || true
-source .venv/bin/activate
+source "$VENV_DIR/bin/activate"
 
 nvidia-smi
 

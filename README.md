@@ -38,7 +38,7 @@ Use an **interactive GPU session** on a V100 compute node for environment setup 
 srun -A plgcompling-gpu -p plgrid-gpu-v100 --gres=gpu:1 -N 1 -n 1 --ntasks-per-node=1 --mem=32GB -t 1:00:00 --pty /bin/bash -l
 ```
 
-Inside the interactive session:
+Inside the interactive session (keep `.venv`, `uv`, and HuggingFace caches on `$SCRATCH` so you don't exceed Ares's 10 GB `$HOME` quota; no `module load Python/CUDA` is needed since `uv` and PyTorch wheels bundle their own Python 3.11 and CUDA runtime):
 
 ```bash
 git clone git@github.com:apohllo/cl-competition.git
@@ -46,10 +46,16 @@ cd cl-competition
 
 # Install uv if not already available
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 
-# Create virtualenv and install CUDA PyTorch (V100 sm_70 -> cu121/cu124) + project deps
-uv venv --python 3.11
-source .venv/bin/activate
+# Keep venv and caches on $SCRATCH (off the 10 GB $HOME quota)
+export UV_CACHE_DIR="$SCRATCH/cl-competition/.uv-cache"
+export UV_PYTHON_INSTALL_DIR="$SCRATCH/cl-competition/.uv-python"
+export HF_HOME="$SCRATCH/cl-competition/.hf-cache"
+export VENV_DIR="$SCRATCH/cl-competition/.venv"
+
+uv venv "$VENV_DIR" --python 3.11
+source "$VENV_DIR/bin/activate"
 uv pip install torch --index-url https://download.pytorch.org/whl/cu121
 uv pip install -e ".[plot]"
 
@@ -64,7 +70,8 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available(), tor
 ## Downloading the Competition Dataset on Ares
 
 ```bash
-source .venv/bin/activate
+export HF_HOME="$SCRATCH/cl-competition/.hf-cache"
+source "$SCRATCH/cl-competition/.venv/bin/activate"
 huggingface-cli download apohllo/pl-slm-competition-2026 \
   --repo-type dataset --local-dir "$SCRATCH/cl-competition/processed/public"
 ```

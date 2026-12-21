@@ -14,18 +14,18 @@
 set -euo pipefail
 
 PROJECT_DIR="${PROJECT_DIR:-$SLURM_SUBMIT_DIR}"
+VENV_DIR="${VENV_DIR:-$SCRATCH/cl-competition/.venv}"
 DATA_DIR="${DATA_DIR:-$SCRATCH/cl-competition/processed/public}"
 WORK_DIR="${WORK_DIR:-$SCRATCH/cl-competition/runs/baseline-50m}"
 TOKENIZER_DIR="$WORK_DIR/tokenizer"
 TOKENIZED_DIR="$WORK_DIR/tokenized"
 MODEL_DIR="$WORK_DIR/model"
+export HF_HOME="${HF_HOME:-$SCRATCH/cl-competition/.hf-cache}"
 
-mkdir -p "$PROJECT_DIR/logs" "$WORK_DIR"
+mkdir -p "$PROJECT_DIR/logs" "$WORK_DIR" "$HF_HOME"
 cd "$PROJECT_DIR"
 
-module purge || true
-module load python/3.11 cuda/12.1 || true
-source .venv/bin/activate
+source "$VENV_DIR/bin/activate"
 
 nvidia-smi
 
