@@ -32,6 +32,7 @@ from data.text_utils import (
     extract_word_ngrams,
     hmac_unit_score,
     passes_filters,
+    slice_eval_excerpt,
 )
 
 
@@ -175,6 +176,10 @@ def build_splits(
     filters = mix_cfg["filters"]
     min_chars = int(filters["min_chars"])
     max_chars = int(filters["max_chars"])
+    eval_max_doc_chars = int(filters.get("eval_max_doc_chars", 35000))
+    max_avg_sl = filters.get("max_avg_sentence_length", 120.0)
+    max_oov_ratio = filters.get("max_oov_ratio", 0.15)
+    max_sym_ratio = filters.get("max_sym_ratio", 0.05)
     default_q = filters.get("default_allowed_qualities")
     ngram_n = int(filters.get("decontam_ngram_size", 13))
     ngram_min_shared = int(filters.get("decontam_min_shared_ngrams", 1))
@@ -210,14 +215,20 @@ def build_splits(
                 desc=f"OOD:{ood_domain}/{src}",
                 leave=False,
             ):
-                if not passes_filters(text, meta, min_chars, max_chars, allowed_q):
+                if not passes_filters(
+                    text, meta, min_chars, max_chars, allowed_q,
+                    max_avg_sentence_length=max_avg_sl,
+                    max_oov_ratio=max_oov_ratio,
+                    max_sym_ratio=max_sym_ratio,
+                ):
                     continue
                 h = doc_sha256(text)
                 if h in seen_hashes:
                     continue
                 seen_hashes.add(h)
-                splits["test_ood"].append({"text": text, "domain": ood_domain})
-                collected += len(text)
+                excerpt = slice_eval_excerpt(text, eval_max_doc_chars, secret_salt, h)
+                splits["test_ood"].append({"text": excerpt, "domain": ood_domain})
+                collected += len(excerpt)
                 if collected >= target:
                     break
             if delete_source_after_read and local_sources_dir is None:
@@ -259,11 +270,12 @@ def build_splits(
         t_test = int(dcfg["target_chars"]["test_id"] * scale)
 
         pool_est = estimate_source_chars(sources, sl=sl, local_sources_dir=local_sources_dir)
-        # Inflate probabilities by 1.35x to account for quality filtering, while keeping intervals disjoint
-        margin = 1.35
-        p_val = min(0.15, (t_val * margin) / pool_est)
-        p_test = min(0.15, (t_test * margin) / pool_est)
-        p_train = min(1.0 - p_val - p_test, (t_train * margin) / pool_est)
+        # Inflate probabilities modestly to account for filtering/dedup while keeping intervals disjoint
+        eval_margin = 2.0
+        train_margin = 1.5
+        p_val = min(0.15, (t_val * eval_margin) / pool_est)
+        p_test = min(0.15, (t_test * eval_margin) / pool_est)
+        p_train = min(1.0 - p_val - p_test, (t_train * train_margin) / pool_est)
 
         got = {"val": 0, "test_id": 0, "train": 0}
         targets = {"val": t_val, "test_id": t_test, "train": t_train}
@@ -276,7 +288,12 @@ def build_splits(
                 desc=f"{domain}/{src}",
                 leave=False,
             ):
-                if not passes_filters(text, meta, min_chars, max_chars, allowed_q):
+                if not passes_filters(
+                    text, meta, min_chars, max_chars, allowed_q,
+                    max_avg_sentence_length=max_avg_sl,
+                    max_oov_ratio=max_oov_ratio,
+                    max_sym_ratio=max_sym_ratio,
+                ):
                     continue
                 h = doc_sha256(text)
                 if h in seen_hashes:
@@ -298,9 +315,15 @@ def build_splits(
                     discarded_docs += 1
                     continue
 
-                # Scrub source dataset name: only keep text + coarse domain
-                splits[bucket].append({"text": text, "domain": domain})
-                got[bucket] += len(text)
+                # For val/test_id, slice a ~15-page paragraph-aligned excerpt from long docs;
+                # for train, keep the full document. Scrub source dataset name.
+                out_text = (
+                    slice_eval_excerpt(text, eval_max_doc_chars, secret_salt, h)
+                    if bucket in ("val", "test_id")
+                    else text
+                )
+                splits[bucket].append({"text": out_text, "domain": domain})
+                got[bucket] += len(out_text)
 
                 if all(got[k] >= targets[k] for k in targets):
                     break

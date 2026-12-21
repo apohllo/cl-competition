@@ -8,9 +8,13 @@ chars_per_token_est: 4.7
 # Global text quality / length filters applied to all documents
 filters:
   min_chars: 200
-  max_chars: 200000
-  # Keep documents whose SpeakLeash quality tag is in allowed_qualities (if tag exists)
-  # Set per-domain overrides below where needed.
+  max_chars: 5000000          # High sanity cap (keeps full novels; drops 50MB broken web dumps)
+  eval_max_doc_chars: 35000   # ~15-18 pages (~7.5k tokens) paragraph-aligned excerpt for val/test
+  # Linguistic sanity guards (based on SpeakLeash per-doc metadata)
+  max_avg_sentence_length: 120.0   # Drops broken PDF extractions (e.g., 500+ words/sentence)
+  max_oov_ratio: 0.15              # Drops heavy OCR/encoding garbage or non-Polish dumps
+  max_sym_ratio: 0.05              # Drops symbol/formula dumps
+  # Prefers SpeakLeash `quality_ai` argmax, falling back to heuristic `quality` if absent
   default_allowed_qualities: ["HIGH", "MEDIUM"]
   # N-gram decontamination against val / test_id / test_ood
   decontam_ngram_size: 13
