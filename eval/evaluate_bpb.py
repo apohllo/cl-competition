@@ -172,8 +172,17 @@ def evaluate_submission(
     max_ctx: int = 1024,
     max_docs_per_domain: int | None = None,
     trust_remote_code: bool = False,
+    mode: str = "test",
 ) -> dict:
-    """Evaluate a HuggingFace AutoModelForCausalLM + AutoTokenizer on test_id and test_ood."""
+    """Evaluate a HuggingFace AutoModelForCausalLM + AutoTokenizer.
+
+    `mode="val"` evaluates only the public `val` split (for the live competition HoF).
+    `mode="test"` evaluates private `test_id` and `test_ood` (for final grading).
+    """
+    if mode not in ("val", "test"):
+        raise ValueError(f"Unsupported mode: {mode!r} (expected 'val' or 'test')")
+    target_splits = ("val",) if mode == "val" else ("test_id", "test_ood")
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     amp_dtype = torch.float16 if device.type == "cuda" else None
 
@@ -211,7 +220,7 @@ def evaluate_submission(
     total_tokens_all = 0
     total_eval_sec = 0.0
 
-    for split_name in ("test_id", "test_ood"):
+    for split_name in target_splits:
         split_path = test_dir / split_name
         if not split_path.exists():
             continue
@@ -251,6 +260,27 @@ def evaluate_submission(
 
     integrity = check_tokenizer_integrity(tokenizer, sample_texts_for_integrity)
 
+    if mode == "val":
+        val_bpb = split_results.get("val", {}).get("macro_bpb")
+        return {
+            "mode": "val",
+            "model": model_path_or_repo,
+            "revision": revision,
+            "architecture": type(model).__name__,
+            "total_params": total_params,
+            "non_embedding_params": non_emb_params,
+            "vocab_size": len(tokenizer),
+            "eval_window_len": window_len,
+            "primary_bpb": val_bpb,
+            "val_bpb": val_bpb,
+            "combined_bpb": val_bpb,
+            "test_id_bpb": None,
+            "test_ood_bpb": None,
+            "eval_tokens_per_sec": round(total_tokens_all / max(total_eval_sec, 1e-6), 1),
+            "tokenizer_integrity": integrity,
+            "splits": split_results,
+        }
+
     id_bpb = split_results.get("test_id", {}).get("macro_bpb")
     ood_bpb = split_results.get("test_ood", {}).get("macro_bpb")
     if id_bpb is not None and ood_bpb is not None:
@@ -259,6 +289,7 @@ def evaluate_submission(
         combined_bpb = id_bpb if id_bpb is not None else ood_bpb
 
     return {
+        "mode": "test",
         "model": model_path_or_repo,
         "revision": revision,
         "architecture": type(model).__name__,
@@ -266,6 +297,8 @@ def evaluate_submission(
         "non_embedding_params": non_emb_params,
         "vocab_size": len(tokenizer),
         "eval_window_len": window_len,
+        "primary_bpb": combined_bpb,
+        "val_bpb": None,
         "combined_bpb": combined_bpb,
         "test_id_bpb": id_bpb,
         "test_ood_bpb": ood_bpb,
@@ -280,6 +313,7 @@ def main() -> None:
     parser.add_argument("--model", type=str, required=True, help="Local path or HuggingFace repo_id")
     parser.add_argument("--revision", type=str, default=None)
     parser.add_argument("--test-dir", type=Path, default=Path("data/processed/private"))
+    parser.add_argument("--mode", choices=["val", "test"], default="test", help="Evaluate 'val' (public) or 'test' (private ID+OOD)")
     parser.add_argument("--output-json", type=Path, default=None)
     parser.add_argument("--max-ctx", type=int, default=1024)
     parser.add_argument("--max-docs-per-domain", type=int, default=None)
@@ -293,6 +327,7 @@ def main() -> None:
         max_ctx=args.max_ctx,
         max_docs_per_domain=args.max_docs_per_domain,
         trust_remote_code=args.trust_remote_code,
+        mode=args.mode,
     )
     out_str = json.dumps(result, indent=2, ensure_ascii=False)
     print(out_str)
