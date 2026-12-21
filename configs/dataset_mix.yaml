@@ -42,7 +42,7 @@ domains:
       - web_artykuły_inne_148
     allowed_qualities: ["HIGH"]
     target_chars:
-      train: 6345000000    # ~1.35B tokens (45%)
+      train: 7600000000    # ~1.62B tokens (~54%; >85% decoy pool)
       val: 20000000        # ~4.3M tokens
       test_id: 26000000    # ~5.5M tokens
 
@@ -89,7 +89,7 @@ domains:
       - CEON_corpus
     allowed_qualities: ["HIGH", "MEDIUM"]
     target_chars:
-      train: 1410000000    # ~300M tokens (10%)
+      train: 450000000     # ~96M tokens (~46% clean decoy pool after quality_ai + PDF filter)
       val: 8000000         # ~1.7M tokens
       test_id: 12000000    # ~2.6M tokens
 
@@ -100,7 +100,7 @@ domains:
       - news_5_lifestyle_corpus
     allowed_qualities: ["HIGH"]
     target_chars:
-      train: 564000000     # ~120M tokens (4%)
+      train: 350000000     # ~74M tokens (~48% clean decoy pool)
       val: 7000000         # ~1.5M tokens
       test_id: 8000000     # ~1.7M tokens
 
@@ -110,7 +110,7 @@ domains:
       - wolne_lektury_corpus
     allowed_qualities: ["HIGH", "MEDIUM"]
     target_chars:
-      train: 180000000     # ~38M tokens (1.3%; keeps ~30% as decoy/val/test)
+      train: 100000000     # ~21M tokens (~45% clean decoy pool)
       val: 5000000         # ~1.1M tokens
       test_id: 6000000     # ~1.3M tokens
 
