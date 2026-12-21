@@ -3,6 +3,7 @@ name = "cl-competition"
 version = "0.1.0"
 description = "Polish Small Language Model (SLM) from-scratch pre-training competition: SpeakLeash splits, Ares V100 baseline, and Hall of Fame BPB evaluator."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "datasets>=2.20.0",
