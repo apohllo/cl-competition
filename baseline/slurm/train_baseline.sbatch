@@ -54,11 +54,12 @@ if [[ -n "${BASELINE_HF_REPO:-}" ]]; then
   HUB_ARGS+=(--push-to-hub "$BASELINE_HF_REPO")
 fi
 
-python -m baseline.train \
+python -u -m baseline.train \
   --config configs/baseline_50m.yaml \
   --tokenized-dir "$TOKENIZED_DIR" \
   --tokenizer-dir "$TOKENIZER_DIR" \
   --output-dir "$MODEL_DIR" \
+  --resume-from auto \
   "${HUB_ARGS[@]}"
 
 echo "[$(date)] Baseline training complete."

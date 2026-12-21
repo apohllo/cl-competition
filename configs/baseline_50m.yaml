@@ -46,6 +46,7 @@ training:
   compile_model: false          # Set true only if PyTorch Triton/Inductor works cleanly on V100
   eval_interval: 250
   eval_max_batches: 64
-  log_interval: 25
-  save_interval: 1000
+  log_interval: 10
+  save_interval: 500
+  keep_last_checkpoints: 2
   num_workers: 4

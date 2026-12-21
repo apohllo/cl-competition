@@ -129,6 +129,12 @@ def main() -> None:
     parser.add_argument("--micro-batch-size", type=int, default=None)
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--seq-len", type=int, default=None)
+    parser.add_argument(
+        "--resume-from",
+        type=str,
+        default=None,
+        help="Path to checkpoint dir, or 'auto' to resume from latest checkpoint-* in output-dir.",
+    )
     parser.add_argument("--push-to-hub", type=str, default=None, help="Optional HF repo_id to push final model")
     args = parser.parse_args()
 
@@ -185,7 +191,8 @@ def main() -> None:
     )
     print(
         f"[train] From-scratch LlamaForCausalLM | total_params={total_params:,} "
-        f"(non_emb={non_emb_params:,}) | device={device} | precision={amp_dtype or 'fp32'}"
+        f"(non_emb={non_emb_params:,}) | device={device} | precision={amp_dtype or 'fp32'}",
+        flush=True,
     )
 
     seq_len = int(tcfg["seq_len"])
@@ -222,13 +229,42 @@ def main() -> None:
     log_path = args.output_dir / "train_log.jsonl"
     val_bpt = float(meta["splits"].get("val", {}).get("bytes_per_token", 4.7))
 
-    model.train()
-    train_iter = iter(train_loader)
-    t0 = time.time()
+    start_step = 0
     tokens_seen = 0
     best_val_loss = float("inf")
 
-    for step in range(max_steps):
+    # Optional resume from checkpoint-<step>
+    resume_dir: Path | None = None
+    if args.resume_from == "auto":
+        ckpts = sorted(
+            (p for p in args.output_dir.glob("checkpoint-*") if p.is_dir() and (p / "trainer_state.pt").exists()),
+            key=lambda p: int(p.name.split("-")[-1]),
+        )
+        if ckpts:
+            resume_dir = ckpts[-1]
+    elif args.resume_from:
+        resume_dir = Path(args.resume_from)
+
+    if resume_dir is not None and (resume_dir / "trainer_state.pt").exists():
+        print(f"[train] Resuming from {resume_dir}...", flush=True)
+        model = LlamaForCausalLM.from_pretrained(str(resume_dir)).to(device)
+        optimizer = build_optimizer(model, tcfg)
+        state = torch.load(resume_dir / "trainer_state.pt", map_location=device, weights_only=False)
+        optimizer.load_state_dict(state["optimizer"])
+        if use_scaler and state.get("scaler"):
+            scaler.load_state_dict(state["scaler"])
+        start_step = int(state.get("step", 0))
+        tokens_seen = int(state.get("tokens_seen", 0))
+        best_val_loss = float(state.get("best_val_loss", float("inf")))
+        print(f"[train] Resumed at step {start_step}/{max_steps} (tokens_seen={tokens_seen:,})", flush=True)
+
+    keep_last_ckpts = int(tcfg.get("keep_last_checkpoints", 2))
+    model.train()
+    train_iter = iter(train_loader)
+    t0 = time.time()
+    session_tokens = 0
+
+    for step in range(start_step, max_steps):
         lr = get_lr(
             step=step,
             warmup_steps=int(tcfg["warmup_steps"]),
@@ -252,6 +288,7 @@ def main() -> None:
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             tokens_seen += x.numel()
+            session_tokens += x.numel()
 
             if amp_dtype is not None:
                 with torch.amp.autocast(device_type=device.type, dtype=amp_dtype):
@@ -272,9 +309,12 @@ def main() -> None:
             optimizer.step()
 
         step_num = step + 1
-        if step_num % int(tcfg.get("log_interval", 25)) == 0 or step_num == 1 or step_num == max_steps:
+        if step_num % int(tcfg.get("log_interval", 10)) == 0 or step_num == start_step + 1 or step_num == max_steps:
             elapsed = time.time() - t0
-            tok_s = tokens_seen / max(elapsed, 1e-6)
+            tok_s = session_tokens / max(elapsed, 1e-6)
+            done_steps = step_num - start_step
+            eta_sec = (elapsed / max(1, done_steps)) * (max_steps - step_num)
+            vram_gb = (torch.cuda.max_memory_allocated(device) / (1024**3)) if device.type == "cuda" else 0.0
             rec = {
                 "step": step_num,
                 "train_loss": round(accum_loss, 4),
@@ -283,10 +323,15 @@ def main() -> None:
                 "tokens_seen": tokens_seen,
                 "tok_per_sec": round(tok_s, 1),
                 "elapsed_sec": round(elapsed, 1),
+                "eta_min": round(eta_sec / 60.0, 1),
+                "vram_gb": round(vram_gb, 2),
             }
+            pct = 100.0 * step_num / max_steps
             print(
-                f"step {step_num:5d}/{max_steps} | loss={rec['train_loss']:.4f} | "
-                f"lr={lr:.2e} | gn={grad_norm:.2f} | tok/s={tok_s:,.0f} | elapsed={elapsed:.1f}s"
+                f"step {step_num:5d}/{max_steps} ({pct:5.1f}%) | loss={rec['train_loss']:.4f} | "
+                f"lr={lr:.2e} | gn={grad_norm:.2f} | tok/s={tok_s:,.0f} | "
+                f"vram={vram_gb:.1f}GB | eta={eta_sec/60.0:.1f}m",
+                flush=True,
             )
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(rec) + "\n")
@@ -303,7 +348,7 @@ def main() -> None:
                 max_batches=int(tcfg.get("eval_max_batches", 64)),
                 bytes_per_token=val_bpt,
             )
-            print(f"  [val @ step {step_num}] {val_metrics}")
+            print(f"  [val @ step {step_num}] {val_metrics}", flush=True)
             with log_path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps({"step": step_num, **val_metrics}) + "\n")
             if val_metrics["val_loss"] < best_val_loss:
@@ -312,10 +357,30 @@ def main() -> None:
                 model.save_pretrained(str(best_dir))
                 tokenizer.save_pretrained(str(best_dir))
 
-        if step_num % int(tcfg.get("save_interval", 1000)) == 0:
+        if step_num % int(tcfg.get("save_interval", 500)) == 0:
             ckpt_dir = args.output_dir / f"checkpoint-{step_num}"
             model.save_pretrained(str(ckpt_dir))
             tokenizer.save_pretrained(str(ckpt_dir))
+            torch.save(
+                {
+                    "step": step_num,
+                    "tokens_seen": tokens_seen,
+                    "best_val_loss": best_val_loss,
+                    "optimizer": optimizer.state_dict(),
+                    "scaler": scaler.state_dict() if use_scaler else None,
+                },
+                ckpt_dir / "trainer_state.pt",
+            )
+            print(f"  [ckpt] Saved {ckpt_dir}", flush=True)
+            if keep_last_ckpts > 0:
+                import shutil
+
+                old_ckpts = sorted(
+                    (p for p in args.output_dir.glob("checkpoint-*") if p.is_dir()),
+                    key=lambda p: int(p.name.split("-")[-1]),
+                )
+                for old in old_ckpts[:-keep_last_ckpts]:
+                    shutil.rmtree(old, ignore_errors=True)
 
     # Save final HuggingFace model + tokenizer + training summary
     total_sec = time.time() - t0
