@@ -24,6 +24,8 @@ import yaml
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoTokenizer, LlamaConfig, LlamaForCausalLM
 
+from baseline.plot_progress import render_progress
+
 
 class PackedMemmapDataset(Dataset):
     """Fixed-length contiguous blocks from a packed 1D token `.bin` memmap."""
@@ -356,6 +358,7 @@ def main() -> None:
                 best_dir = args.output_dir / "best"
                 model.save_pretrained(str(best_dir))
                 tokenizer.save_pretrained(str(best_dir))
+            render_progress(log_path, out_dir=args.output_dir)
 
         if step_num % int(tcfg.get("save_interval", 500)) == 0:
             ckpt_dir = args.output_dir / f"checkpoint-{step_num}"
