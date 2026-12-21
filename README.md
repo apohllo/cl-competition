@@ -30,8 +30,8 @@ On Cyfronet Ares, install the CUDA-enabled PyTorch wheel matching the loaded `cu
 2. Run on Ares CPU partition (or locally):
    ```bash
    export HF_TOKEN=hf_...
-   export PUBLIC_HF_REPO="your-org/pl-slm-competition-2026"
-   export PRIVATE_TEST_HF_REPO="your-org/pl-slm-competition-2026-private-test"
+   export PUBLIC_HF_REPO="apohllo/pl-slm-competition-2026"
+   export PRIVATE_TEST_HF_REPO="apohllo/pl-slm-competition-2026-private-test"
    sbatch baseline/slurm/build_dataset.sbatch
    ```
 
@@ -41,7 +41,7 @@ On Cyfronet Ares, install the CUDA-enabled PyTorch wheel matching the loaded `cu
 
 ```bash
 export DATA_DIR="$SCRATCH/cl-competition/processed/public"
-export BASELINE_HF_REPO="your-org/cl-competition-baseline-50m"  # optional
+export BASELINE_HF_REPO="apohllo/cl-competition-baseline-50m"  # optional
 sbatch baseline/slurm/train_baseline.sbatch
 ```
 

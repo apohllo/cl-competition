@@ -6,7 +6,7 @@ submissions:
   - id: baseline_50m
     team: "Course Baseline"
     model_name: "Llama-50M-PL (32k BPE)"
-    repo_id: "your-org/cl-competition-baseline-50m"
+    repo_id: "apohllo/cl-competition-baseline-50m"
     revision: null
     reported_gpu_hours: 1.5
     is_baseline: true

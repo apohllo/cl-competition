@@ -144,6 +144,14 @@ def write_parquet_shards(
     }
 
 
+def cleanup_speakleash_archive(cache_dir: Path, source_name: str) -> None:
+    """Delete downloaded .jsonl.zst archive after streaming (keeps tiny .manifest cached)."""
+    for suffix in (".jsonl.zst", ".zst"):
+        p = cache_dir / f"{source_name}{suffix}"
+        if p.exists():
+            p.unlink()
+
+
 def build_splits(
     dataset_mix_path: Path,
     private_eval_path: Path,
@@ -151,6 +159,8 @@ def build_splits(
     cache_dir: Path,
     local_sources_dir: Path | None = None,
     scale: float = 1.0,
+    delete_source_after_read: bool = False,
+    max_sources_per_domain: int | None = None,
 ) -> dict:
     """Execute the full anti-leakage split construction pipeline."""
     mix_cfg = yaml.safe_load(dataset_mix_path.read_text(encoding="utf-8"))
@@ -210,6 +220,8 @@ def build_splits(
                 collected += len(text)
                 if collected >= target:
                     break
+            if delete_source_after_read and local_sources_dir is None:
+                cleanup_speakleash_archive(cache_dir, src)
 
     # Optional fresh non-SpeakLeash Polish text directory
     fresh_dir = priv_cfg.get("fresh_text_dir")
@@ -239,6 +251,8 @@ def build_splits(
     discarded_docs = 0
     for domain, dcfg in mix_cfg["domains"].items():
         sources = dcfg["sources"]
+        if max_sources_per_domain is not None:
+            sources = sources[:max_sources_per_domain]
         allowed_q = dcfg.get("allowed_qualities", default_q)
         t_train = int(dcfg["target_chars"]["train"] * scale)
         t_val = int(dcfg["target_chars"]["val"] * scale)
@@ -290,6 +304,8 @@ def build_splits(
 
                 if all(got[k] >= targets[k] for k in targets):
                     break
+            if delete_source_after_read and local_sources_dir is None:
+                cleanup_speakleash_archive(cache_dir, src)
 
     # ------------------------------------------------------------------
     # 3. N-gram decontamination: remove any train doc overlapping val/test
@@ -365,6 +381,17 @@ def main() -> None:
         default=1.0,
         help="Scale factor for target_chars (e.g. 0.01 for quick dry runs).",
     )
+    parser.add_argument(
+        "--delete-source-after-read",
+        action="store_true",
+        help="Delete each SpeakLeash .jsonl.zst archive after streaming to save disk space.",
+    )
+    parser.add_argument(
+        "--max-sources-per-domain",
+        type=int,
+        default=None,
+        help="Limit number of SpeakLeash sources per domain (useful for fast local dry runs).",
+    )
     args = parser.parse_args()
 
     stats = build_splits(
@@ -374,6 +401,8 @@ def main() -> None:
         cache_dir=args.cache_dir,
         local_sources_dir=args.local_sources_dir,
         scale=args.scale,
+        delete_source_after_read=args.delete_source_after_read,
+        max_sources_per_domain=args.max_sources_per_domain,
     )
     print(json.dumps(stats, indent=2, ensure_ascii=False))
 
