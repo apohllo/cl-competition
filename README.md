@@ -97,6 +97,17 @@ This job:
 2. Pre-tokenizes `train` and `val` into packed `.bin` memmaps ([baseline/prepare_tokens.py](baseline/prepare_tokens.py)).
 3. Trains a ~55M `LlamaForCausalLM` from scratch (`fp16` + `GradScaler` + SDPA) within the **2-hour hard limit** ([baseline/train.py](baseline/train.py)).
 
+### Inference Demo (Text Completion CLI)
+
+Generate completions from a local checkpoint or HuggingFace repo (omit `--prompt` for interactive REPL mode):
+
+```bash
+python -m baseline.generate \
+  --model apohllo/cl-competition-baseline-50m \
+  --prompt "W Krakowie nad Wisłą" \
+  --max-new-tokens 100
+```
+
 ---
 
 ## Instructor Workflows
