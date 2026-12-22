@@ -28,22 +28,24 @@ from baseline.plot_progress import render_progress
 
 
 class PackedMemmapDataset(Dataset):
-    """Fixed-length contiguous blocks from a packed 1D token `.bin` memmap."""
+    """Fixed-length contiguous blocks from a packed 1D token `.bin` memmap.
+
+    Note: HuggingFace CausalLM models shift `labels` internally by 1 token,
+    so we return unshifted `x` and pass `model(input_ids=x, labels=x)`.
+    """
 
     def __init__(self, bin_path: Path, dtype: np.dtype, seq_len: int):
         self.data = np.memmap(bin_path, dtype=dtype, mode="r")
         self.seq_len = seq_len
-        self.num_blocks = max(0, (len(self.data) - 1) // seq_len)
+        self.num_blocks = len(self.data) // seq_len
 
     def __len__(self) -> int:
         return self.num_blocks
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> torch.Tensor:
         start = idx * self.seq_len
-        chunk = self.data[start : start + self.seq_len + 1].astype(np.int64)
-        x = torch.from_numpy(chunk[:-1])
-        y = torch.from_numpy(chunk[1:])
-        return x, y
+        chunk = self.data[start : start + self.seq_len].astype(np.int64)
+        return torch.from_numpy(chunk)
 
 
 def seed_everything(seed: int) -> None:
@@ -76,17 +78,16 @@ def evaluate_val(
     model.eval()
     total_loss = 0.0
     n_batches = 0
-    for i, (x, y) in enumerate(val_loader):
+    for i, x in enumerate(val_loader):
         if i >= max_batches:
             break
         x = x.to(device, non_blocking=True)
-        y = y.to(device, non_blocking=True)
         if amp_dtype is not None:
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype):
-                out = model(input_ids=x, labels=y)
+                out = model(input_ids=x, labels=x)
                 loss = out.loss
         else:
-            loss = model(input_ids=x, labels=y).loss
+            loss = model(input_ids=x, labels=x).loss
         total_loss += float(loss.item())
         n_batches += 1
     model.train()
@@ -282,22 +283,21 @@ def main() -> None:
 
         for _ in range(grad_accum):
             try:
-                x, y = next(train_iter)
+                x = next(train_iter)
             except StopIteration:
                 train_iter = iter(train_loader)
-                x, y = next(train_iter)
+                x = next(train_iter)
 
             x = x.to(device, non_blocking=True)
-            y = y.to(device, non_blocking=True)
             tokens_seen += x.numel()
             session_tokens += x.numel()
 
             if amp_dtype is not None:
                 with torch.amp.autocast(device_type=device.type, dtype=amp_dtype):
-                    loss = model(input_ids=x, labels=y).loss / grad_accum
+                    loss = model(input_ids=x, labels=x).loss / grad_accum
                 scaler.scale(loss).backward()
             else:
-                loss = model(input_ids=x, labels=y).loss / grad_accum
+                loss = model(input_ids=x, labels=x).loss / grad_accum
                 loss.backward()
             accum_loss += float(loss.item())
 
