@@ -28,12 +28,12 @@ model:
   attention_dropout: 0.0
   initializer_range: 0.02
 
-# Training hyperparameters (~460M tokens in ~1h54m on 1x V100 @ ~67k tok/s)
+# Training hyperparameters (~460M tokens in ~1.5-1.8h on 1x V100 32GB)
 training:
   seq_len: 1024
-  micro_batch_size: 16          # Fits comfortably in 32GB V100 with FP16 (~12.3GB VRAM)
-  grad_accum_steps: 16          # Global batch = 16 * 16 * 1024 = 262,144 tokens/step
-  max_steps: 1750               # 1750 * 262,144 ≈ 459M tokens (~1h54m on 1x V100, fits 2h hard limit)
+  micro_batch_size: 32          # Uses ~24GB / 32GB V100 VRAM (higher Tensor Core utilization)
+  grad_accum_steps: 8           # Same global batch = 32 * 8 * 1024 = 262,144 tokens/step
+  max_steps: 1750               # 1750 * 262,144 ≈ 459M tokens (fits 2h hard limit)
   learning_rate: 6.0e-4
   min_learning_rate: 6.0e-5
   warmup_steps: 100
