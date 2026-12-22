@@ -191,7 +191,8 @@ def evaluate_submission(
         model_path_or_repo,
         revision=revision,
         trust_remote_code=trust_remote_code,
-        torch_dtype=amp_dtype if amp_dtype is not None else torch.float32,
+        dtype=amp_dtype if amp_dtype is not None else torch.float32,
+        use_kernels=False,
     ).to(device)
     model.eval()
 

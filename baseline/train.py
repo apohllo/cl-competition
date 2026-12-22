@@ -198,7 +198,9 @@ def main() -> None:
     # Initialize completely from scratch (or warm-start from a previous competition run via --init-from)
     if args.init_from:
         print(f"[train] Initializing weights from previous run checkpoint: {args.init_from}", flush=True)
-        model = LlamaForCausalLM.from_pretrained(args.init_from, attn_implementation="sdpa").to(device)
+        model = LlamaForCausalLM.from_pretrained(
+            args.init_from, attn_implementation="sdpa", use_kernels=False
+        ).to(device)
     else:
         llama_cfg = LlamaConfig(**mcfg)
         llama_cfg._attn_implementation = "sdpa"
@@ -266,7 +268,9 @@ def main() -> None:
 
     if resume_dir is not None and (resume_dir / "trainer_state.pt").exists():
         print(f"[train] Resuming from {resume_dir}...", flush=True)
-        model = LlamaForCausalLM.from_pretrained(str(resume_dir)).to(device)
+        model = LlamaForCausalLM.from_pretrained(
+            str(resume_dir), attn_implementation="sdpa", use_kernels=False
+        ).to(device)
         optimizer = build_optimizer(model, tcfg)
         state = torch.load(resume_dir / "trainer_state.pt", map_location=device, weights_only=False)
         optimizer.load_state_dict(state["optimizer"])

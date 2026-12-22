@@ -100,6 +100,7 @@ def main() -> None:
         args.model,
         revision=args.revision,
         dtype=dtype,
+        use_kernels=False,
     ).to(device)
     model.eval()
 
