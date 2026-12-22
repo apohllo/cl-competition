@@ -129,9 +129,17 @@ def main() -> None:
     parser.add_argument("--tokenizer-dir", type=Path, default=Path("outputs/baseline-tokenizer"))
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/baseline-50m"))
     parser.add_argument("--max-steps", type=int, default=None, help="Override max_steps from config")
+    parser.add_argument("--warmup-steps", type=int, default=None, help="Override warmup_steps from config")
+    parser.add_argument("--learning-rate", type=float, default=None, help="Override learning_rate from config")
     parser.add_argument("--micro-batch-size", type=int, default=None)
     parser.add_argument("--grad-accum-steps", type=int, default=None)
     parser.add_argument("--seq-len", type=int, default=None)
+    parser.add_argument(
+        "--init-from",
+        type=str,
+        default=None,
+        help="Initialize model weights from a previous HF checkpoint dir (starts fresh optimizer/LR at step 0).",
+    )
     parser.add_argument(
         "--resume-from",
         type=str,
@@ -147,6 +155,10 @@ def main() -> None:
 
     if args.max_steps is not None:
         tcfg["max_steps"] = args.max_steps
+    if args.warmup_steps is not None:
+        tcfg["warmup_steps"] = args.warmup_steps
+    if args.learning_rate is not None:
+        tcfg["learning_rate"] = args.learning_rate
     if args.micro_batch_size is not None:
         tcfg["micro_batch_size"] = args.micro_batch_size
     if args.grad_accum_steps is not None:
@@ -183,10 +195,14 @@ def main() -> None:
     mcfg["pad_token_id"] = tokenizer.pad_token_id
     mcfg.pop("architectures", None)
 
-    # Initialize completely from scratch
-    llama_cfg = LlamaConfig(**mcfg)
-    llama_cfg._attn_implementation = "sdpa"
-    model = LlamaForCausalLM(llama_cfg).to(device)
+    # Initialize completely from scratch (or warm-start from a previous competition run via --init-from)
+    if args.init_from:
+        print(f"[train] Initializing weights from previous run checkpoint: {args.init_from}", flush=True)
+        model = LlamaForCausalLM.from_pretrained(args.init_from, attn_implementation="sdpa").to(device)
+    else:
+        llama_cfg = LlamaConfig(**mcfg)
+        llama_cfg._attn_implementation = "sdpa"
+        model = LlamaForCausalLM(llama_cfg).to(device)
 
     total_params = sum(p.numel() for p in model.parameters())
     non_emb_params = sum(
