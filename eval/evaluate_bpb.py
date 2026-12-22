@@ -97,12 +97,7 @@ def score_domain_bpb(
         ids = tokenizer.encode(text, add_special_tokens=False)
         if not ids:
             continue
-        if bos_id is not None:
-            seq = [bos_id] + ids
-        else:
-            seq = ids
-        if eos_id is not None:
-            seq = seq + [eos_id]
+        seq = ids + ([eos_id] if eos_id is not None else [])
         if len(seq) < 2:
             continue
 
